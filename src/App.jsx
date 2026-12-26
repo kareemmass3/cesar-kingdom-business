@@ -4,7 +4,7 @@ import {
   LayoutDashboard, Users, Plane, Hotel, Wallet,
   FileText, CalendarDays, Settings, Search,
   Bell, Plus, TrendingUp, Globe, ShieldCheck,
-  LogOut, X, UserPlus, UserCog
+  LogOut, X, UserPlus, UserCog, KeyRound
 } from 'lucide-react';
 
 import { supabase } from './supabase';
@@ -36,7 +36,7 @@ export default function App() {
   const [active, setActive] = useState('dashboard');
   const [search, setSearch] = useState('');
 
-  // Customer states
+  // Customers
   const [customers, setCustomers] = useState([]);
   const [showCustomerForm, setShowCustomerForm] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -51,7 +51,7 @@ export default function App() {
     notes: ''
   });
 
-  // Employee states
+  // Employees
   const [employees, setEmployees] = useState([]);
   const [showEmployeeForm, setShowEmployeeForm] = useState(false);
   const [employeeSaving, setEmployeeSaving] = useState(false);
@@ -65,7 +65,16 @@ export default function App() {
     password: ''
   });
 
-  // Check user role
+  // Change employee password
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [selectedEmployee, setSelectedEmployee] = useState(null);
+  const [newEmployeePassword, setNewEmployeePassword] = useState('');
+  const [confirmEmployeePassword, setConfirmEmployeePassword] = useState('');
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [passwordError, setPasswordError] = useState('');
+  const [passwordSuccess, setPasswordSuccess] = useState('');
+
+  // Load user role
   async function loadUserRole(userId) {
     setRoleLoading(true);
 
@@ -153,7 +162,7 @@ export default function App() {
     setEmployees(data || []);
   }
 
-  // Create employee through secure Edge Function
+  // Add employee
   async function handleAddEmployee(e) {
     e.preventDefault();
 
@@ -174,9 +183,7 @@ export default function App() {
         }
       );
 
-      if (error) {
-        throw new Error(error.message);
-      }
+      if (error) throw error;
 
       if (!data?.success) {
         throw new Error(data?.error || 'تعذر إنشاء الموظف');
@@ -192,14 +199,72 @@ export default function App() {
       });
 
       setShowEmployeeForm(false);
-
       await loadEmployees();
 
     } catch (err) {
       setEmployeeError(err.message || 'حدث خطأ أثناء إنشاء الموظف');
+    } finally {
+      setEmployeeSaving(false);
+    }
+  }
+
+  // Change employee password
+  async function handleChangeEmployeePassword(e) {
+    e.preventDefault();
+
+    setPasswordError('');
+    setPasswordSuccess('');
+
+    if (newEmployeePassword.length < 8) {
+      setPasswordError('كلمة المرور يجب أن تكون 8 أحرف على الأقل');
+      return;
     }
 
-    setEmployeeSaving(false);
+    if (newEmployeePassword !== confirmEmployeePassword) {
+      setPasswordError('كلمتا المرور غير متطابقتين');
+      return;
+    }
+
+    if (!selectedEmployee?.user_id) {
+      setPasswordError('لم يتم العثور على حساب الموظف');
+      return;
+    }
+
+    setPasswordSaving(true);
+
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        'set-employee-password',
+        {
+          body: {
+            user_id: selectedEmployee.user_id,
+            password: newEmployeePassword
+          }
+        }
+      );
+
+      if (error) throw error;
+
+      if (!data?.success) {
+        throw new Error(data?.error || 'تعذر تغيير كلمة المرور');
+      }
+
+      setPasswordSuccess('تم تغيير كلمة مرور الموظف بنجاح');
+
+      setNewEmployeePassword('');
+      setConfirmEmployeePassword('');
+
+      setTimeout(() => {
+        setShowPasswordForm(false);
+        setSelectedEmployee(null);
+        setPasswordSuccess('');
+      }, 1500);
+
+    } catch (err) {
+      setPasswordError(err.message || 'حدث خطأ أثناء تغيير كلمة المرور');
+    } finally {
+      setPasswordSaving(false);
+    }
   }
 
   // Authentication
@@ -243,7 +308,7 @@ export default function App() {
     }
   }, [session]);
 
-  // Load data when opening sections
+  // Load data
   useEffect(() => {
     if (!session || roleLoading) return;
 
@@ -292,6 +357,7 @@ export default function App() {
     }
   }
 
+  // Loading
   if (loading || (session && roleLoading)) {
     return (
       <div style={centerStyle}>
@@ -301,6 +367,7 @@ export default function App() {
     );
   }
 
+  // Login screen
   if (!session) {
     return (
       <div style={loginStyle} dir="rtl">
@@ -431,9 +498,7 @@ export default function App() {
             </button>
 
             <span className="admin">
-              {session.user.email}
-              {' '}
-              ({isAdmin ? 'مدير' : 'موظف'})
+              {session.user.email} ({isAdmin ? 'مدير' : 'موظف'})
             </span>
 
             <button
@@ -452,9 +517,7 @@ export default function App() {
           <div className="welcome">
             <div>
               <span>لوحة الإدارة الرئيسية</span>
-              <h1>
-                {sections.find(s => s.id === active)?.name}
-              </h1>
+              <h1>{sections.find(s => s.id === active)?.name}</h1>
               <p>إدارة ومتابعة جميع عمليات الشركة</p>
             </div>
 
@@ -519,7 +582,6 @@ export default function App() {
 
               <div className="search">
                 <Search size={18} />
-
                 <input
                   placeholder="ابحث بالاسم أو الهاتف أو الجنسية..."
                   value={search}
@@ -640,6 +702,7 @@ export default function App() {
                         <th>البريد الإلكتروني</th>
                         <th>الدور</th>
                         <th>الحالة</th>
+                        <th>إدارة الحساب</th>
                       </tr>
                     </thead>
 
@@ -658,6 +721,24 @@ export default function App() {
                             }}>
                               {employee.is_active ? 'نشط' : 'غير نشط'}
                             </span>
+                          </td>
+
+                          <td>
+                            <button
+                              type="button"
+                              className="add-btn"
+                              onClick={() => {
+                                setSelectedEmployee(employee);
+                                setNewEmployeePassword('');
+                                setConfirmEmployeePassword('');
+                                setPasswordError('');
+                                setPasswordSuccess('');
+                                setShowPasswordForm(true);
+                              }}
+                            >
+                              <KeyRound size={16} />
+                              تغيير كلمة المرور
+                            </button>
                           </td>
                         </tr>
                       ))}
@@ -690,6 +771,95 @@ export default function App() {
 
         </div>
       </main>
+
+      {/* Change Employee Password Modal */}
+      {showPasswordForm && isAdmin && selectedEmployee && (
+        <div style={modalOverlay}>
+          <div style={modalCard} dir="rtl">
+
+            <div style={modalHeader}>
+              <div>
+                <h2 style={{ color: '#d4af37', margin: 0 }}>
+                  تغيير كلمة المرور
+                </h2>
+                <p style={{ color: '#aaa', marginTop: 8 }}>
+                  {selectedEmployee.full_name}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPasswordForm(false);
+                  setSelectedEmployee(null);
+                }}
+                style={closeButton}
+              >
+                <X />
+              </button>
+            </div>
+
+            <form onSubmit={handleChangeEmployeePassword}>
+
+              <label style={fieldLabel}>كلمة المرور الجديدة</label>
+              <input
+                style={formInput}
+                type="password"
+                minLength={8}
+                autoComplete="new-password"
+                value={newEmployeePassword}
+                onChange={e => setNewEmployeePassword(e.target.value)}
+                placeholder="8 أحرف على الأقل"
+                required
+              />
+
+              <label style={fieldLabel}>تأكيد كلمة المرور</label>
+              <input
+                style={formInput}
+                type="password"
+                minLength={8}
+                autoComplete="new-password"
+                value={confirmEmployeePassword}
+                onChange={e => setConfirmEmployeePassword(e.target.value)}
+                placeholder="أعد كتابة كلمة المرور"
+                required
+              />
+
+              {passwordError && (
+                <p style={errorStyle}>{passwordError}</p>
+              )}
+
+              {passwordSuccess && (
+                <p style={successStyle}>{passwordSuccess}</p>
+              )}
+
+              <div style={modalActions}>
+                <button
+                  type="button"
+                  style={cancelButton}
+                  onClick={() => {
+                    setShowPasswordForm(false);
+                    setSelectedEmployee(null);
+                  }}
+                >
+                  إلغاء
+                </button>
+
+                <button
+                  type="submit"
+                  style={saveButton}
+                  disabled={passwordSaving}
+                >
+                  {passwordSaving
+                    ? 'جاري التغيير...'
+                    : 'حفظ كلمة المرور'}
+                </button>
+              </div>
+
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Add Customer Modal */}
       {showCustomerForm && (
@@ -816,7 +986,6 @@ export default function App() {
                 <h2 style={{ color: '#d4af37', margin: 0 }}>
                   إضافة موظف جديد
                 </h2>
-
                 <p style={{ color: '#aaa', marginTop: 8 }}>
                   إنشاء حساب دخول للموظف
                 </p>
@@ -876,6 +1045,7 @@ export default function App() {
                 type="password"
                 placeholder="8 أحرف على الأقل"
                 minLength={8}
+                autoComplete="new-password"
                 value={employeeForm.password}
                 onChange={e => setEmployeeForm({
                   ...employeeForm,
@@ -1097,7 +1267,7 @@ const tableStyle = {
   borderCollapse: 'collapse',
   color: '#eee',
   textAlign: 'right',
-  minWidth: 550,
+  minWidth: 650,
 };
 
 const errorStyle = {
