@@ -4,7 +4,7 @@ import {
   LayoutDashboard, Users, Plane, Hotel, Wallet,
   FileText, CalendarDays, Settings, Search,
   Bell, Plus, TrendingUp, Globe, ShieldCheck,
-  LogOut, X, UserPlus
+  LogOut, X, UserPlus, UserCog
 } from 'lucide-react';
 
 import { supabase } from './supabase';
@@ -25,6 +25,8 @@ const sections = [
 export default function App() {
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [role, setRole] = useState('');
+  const [roleLoading, setRoleLoading] = useState(false);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -49,13 +51,48 @@ export default function App() {
     notes: ''
   });
 
-  // Load customers from Supabase
+  // Employee states
+  const [employees, setEmployees] = useState([]);
+  const [showEmployeeForm, setShowEmployeeForm] = useState(false);
+  const [employeeSaving, setEmployeeSaving] = useState(false);
+  const [employeeError, setEmployeeError] = useState('');
+  const [employeeSuccess, setEmployeeSuccess] = useState('');
+
+  const [employeeForm, setEmployeeForm] = useState({
+    full_name: '',
+    email: '',
+    phone: '',
+    password: ''
+  });
+
+  // Check user role
+  async function loadUserRole(userId) {
+    setRoleLoading(true);
+
+    const { data, error } = await supabase
+      .from('user_roles')
+      .select('role')
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (error) {
+      setRole('');
+      setError('تعذر التحقق من صلاحيات الحساب.');
+    } else {
+      setRole(data?.role || '');
+    }
+
+    setRoleLoading(false);
+  }
+
+  // Load customers
   async function loadCustomers() {
     setCustomerError('');
 
     const { data, error } = await supabase
       .from('customers')
-      .select('*');
+      .select('*')
+      .order('created_at', { ascending: false });
 
     if (error) {
       setCustomerError(error.message);
@@ -65,7 +102,7 @@ export default function App() {
     setCustomers(data || []);
   }
 
-  // Add customer to Supabase
+  // Add customer
   async function handleAddCustomer(e) {
     e.preventDefault();
 
@@ -83,7 +120,6 @@ export default function App() {
       setCustomerError(error.message);
     } else {
       setCustomers(prev => [data, ...prev]);
-
       setCustomerSuccess('تم حفظ العميل بنجاح');
 
       setCustomerForm({
@@ -100,31 +136,127 @@ export default function App() {
     setSaving(false);
   }
 
+  // Load employees
+  async function loadEmployees() {
+    setEmployeeError('');
+
+    const { data, error } = await supabase
+      .from('employees')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      setEmployeeError(error.message);
+      return;
+    }
+
+    setEmployees(data || []);
+  }
+
+  // Create employee through secure Edge Function
+  async function handleAddEmployee(e) {
+    e.preventDefault();
+
+    setEmployeeSaving(true);
+    setEmployeeError('');
+    setEmployeeSuccess('');
+
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        'create-employee',
+        {
+          body: {
+            full_name: employeeForm.full_name.trim(),
+            email: employeeForm.email.trim(),
+            phone: employeeForm.phone.trim(),
+            password: employeeForm.password
+          }
+        }
+      );
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      if (!data?.success) {
+        throw new Error(data?.error || 'تعذر إنشاء الموظف');
+      }
+
+      setEmployeeSuccess('تم إنشاء حساب الموظف بنجاح');
+
+      setEmployeeForm({
+        full_name: '',
+        email: '',
+        phone: '',
+        password: ''
+      });
+
+      setShowEmployeeForm(false);
+
+      await loadEmployees();
+
+    } catch (err) {
+      setEmployeeError(err.message || 'حدث خطأ أثناء إنشاء الموظف');
+    }
+
+    setEmployeeSaving(false);
+  }
+
   // Authentication
   useEffect(() => {
-    supabase.auth.getSession().then(({ data, error }) => {
+    let mounted = true;
+
+    async function initialize() {
+      const { data, error } = await supabase.auth.getSession();
+
+      if (!mounted) return;
+
       if (error) setError(error.message);
 
       setSession(data?.session ?? null);
       setLoading(false);
-    });
+    }
+
+    initialize();
 
     const { data: listener } = supabase.auth.onAuthStateChange(
       (_event, currentSession) => {
-        setSession(currentSession);
+        if (mounted) {
+          setSession(currentSession);
+          setRole('');
+        }
       }
     );
 
-    return () => listener.subscription.unsubscribe();
+    return () => {
+      mounted = false;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
-  // Load customers when opening clients section
+  // Load role after login
   useEffect(() => {
-    if (session && active === 'clients') {
+    if (session?.user?.id) {
+      loadUserRole(session.user.id);
+    } else {
+      setRole('');
+    }
+  }, [session]);
+
+  // Load data when opening sections
+  useEffect(() => {
+    if (!session || roleLoading) return;
+
+    if (active === 'clients') {
       loadCustomers();
     }
-  }, [active, session]);
 
+    if (active === 'employees' && role === 'admin') {
+      loadEmployees();
+    }
+  }, [active, session, role, roleLoading]);
+
+  // Login
   async function handleLogin(e) {
     e.preventDefault();
 
@@ -133,18 +265,20 @@ export default function App() {
 
     const { data, error } = await supabase.auth.signInWithPassword({
       email: email.trim(),
-      password: password,
+      password
     });
 
     if (error) {
       setError('الإيميل أو كلمة المرور غير صحيحة.');
     } else {
       setSession(data.session);
+      setPassword('');
     }
 
     setLoginLoading(false);
   }
 
+  // Logout
   async function handleLogout() {
     const { error } = await supabase.auth.signOut();
 
@@ -152,15 +286,17 @@ export default function App() {
       setError('تعذر تسجيل الخروج. حاول مرة أخرى.');
     } else {
       setSession(null);
+      setRole('');
       setPassword('');
+      setActive('dashboard');
     }
   }
 
-  if (loading) {
+  if (loading || (session && roleLoading)) {
     return (
       <div style={centerStyle}>
         <h2 style={{ color: '#d4af37' }}>CESAR KINGDOM</h2>
-        <p>جاري التحقق من تسجيل الدخول...</p>
+        <p>جاري التحقق من الحساب والصلاحيات...</p>
       </div>
     );
   }
@@ -179,7 +315,7 @@ export default function App() {
             BUSINESS MANAGEMENT SYSTEM
           </p>
 
-          <h3 style={{ marginBottom: 20 }}>تسجيل دخول المدير</h3>
+          <h3 style={{ marginBottom: 20 }}>تسجيل الدخول</h3>
 
           <input
             type="email"
@@ -199,11 +335,7 @@ export default function App() {
             style={loginInput}
           />
 
-          {error && (
-            <p style={{ color: '#ff6868', fontSize: 14 }}>
-              {error}
-            </p>
-          )}
+          {error && <p style={errorStyle}>{error}</p>}
 
           <button
             type="submit"
@@ -221,6 +353,12 @@ export default function App() {
     );
   }
 
+  const isAdmin = role === 'admin';
+
+  const visibleSections = sections.filter(item =>
+    item.id !== 'employees' || isAdmin
+  );
+
   const filteredCustomers = customers.filter(customer => {
     const term = search.toLowerCase();
 
@@ -229,6 +367,16 @@ export default function App() {
       (customer.phone || '').toLowerCase().includes(term) ||
       (customer.email || '').toLowerCase().includes(term) ||
       (customer.nationality || '').toLowerCase().includes(term)
+    );
+  });
+
+  const filteredEmployees = employees.filter(employee => {
+    const term = search.toLowerCase();
+
+    return (
+      (employee.full_name || '').toLowerCase().includes(term) ||
+      (employee.email || '').toLowerCase().includes(term) ||
+      (employee.phone || '').toLowerCase().includes(term)
     );
   });
 
@@ -243,7 +391,7 @@ export default function App() {
         </div>
 
         <nav>
-          {sections.map(item => {
+          {visibleSections.map(item => {
             const Icon = item.icon;
 
             return (
@@ -253,6 +401,8 @@ export default function App() {
                 onClick={() => {
                   setActive(item.id);
                   setSearch('');
+                  setEmployeeError('');
+                  setEmployeeSuccess('');
                 }}
               >
                 <Icon size={19} />
@@ -276,18 +426,21 @@ export default function App() {
           </div>
 
           <div className="top-actions">
-            <button className="icon-btn">
+            <button className="icon-btn" type="button">
               <Bell />
             </button>
 
             <span className="admin">
               {session.user.email}
+              {' '}
+              ({isAdmin ? 'مدير' : 'موظف'})
             </span>
 
             <button
               className="icon-btn"
               onClick={handleLogout}
               title="تسجيل الخروج"
+              type="button"
             >
               <LogOut />
             </button>
@@ -305,17 +458,33 @@ export default function App() {
               <p>إدارة ومتابعة جميع عمليات الشركة</p>
             </div>
 
-            <button
-              className="add-btn"
-              onClick={() => {
-                setCustomerError('');
-                setCustomerSuccess('');
-                setShowCustomerForm(true);
-              }}
-            >
-              <Plus size={18} />
-              إضافة عميل
-            </button>
+            {active === 'clients' && (
+              <button
+                className="add-btn"
+                onClick={() => {
+                  setCustomerError('');
+                  setCustomerSuccess('');
+                  setShowCustomerForm(true);
+                }}
+              >
+                <Plus size={18} />
+                إضافة عميل
+              </button>
+            )}
+
+            {active === 'employees' && isAdmin && (
+              <button
+                className="add-btn"
+                onClick={() => {
+                  setEmployeeError('');
+                  setEmployeeSuccess('');
+                  setShowEmployeeForm(true);
+                }}
+              >
+                <UserPlus size={18} />
+                إضافة موظف
+              </button>
+            )}
           </div>
 
           {/* Dashboard */}
@@ -323,7 +492,7 @@ export default function App() {
             <>
               <div className="stats">
                 {[
-                  ['إجمالي العملاء', '0', Users],
+                  ['إجمالي العملاء', customers.length, Users],
                   ['طلبات التأشيرات', '0', Globe],
                   ['الحجوزات', '0', Plane],
                   ['إجمالي الإيرادات', '0 EGP', TrendingUp],
@@ -412,26 +581,112 @@ export default function App() {
                   </table>
                 </div>
               )}
-
             </div>
           )}
 
-          {/* Other sections */}
-          {active !== 'dashboard' && active !== 'clients' && (
+          {/* Employees */}
+          {active === 'employees' && isAdmin && (
             <div className="panel">
+
               <div className="search">
                 <Search size={18} />
                 <input
-                  placeholder="ابحث هنا..."
+                  placeholder="ابحث عن موظف بالاسم أو الهاتف أو البريد..."
                   value={search}
                   onChange={e => setSearch(e.target.value)}
                 />
               </div>
 
-              <h3>{sections.find(s => s.id === active)?.name}</h3>
-              <p>القسم جاهز لاستكمال ربط البيانات وقواعد العمل.</p>
+              <div style={sectionHeader}>
+                <h3>
+                  <UserCog size={20} />
+                  قائمة الموظفين
+                </h3>
+
+                <span style={{ color: '#d4af37' }}>
+                  إجمالي الموظفين: {employees.length}
+                </span>
+              </div>
+
+              {employeeError && (
+                <p style={errorStyle}>{employeeError}</p>
+              )}
+
+              {employeeSuccess && (
+                <p style={successStyle}>{employeeSuccess}</p>
+              )}
+
+              {filteredEmployees.length === 0 ? (
+                <div style={emptyStyle}>
+                  <Users size={42} color="#b89535" />
+                  <h3>لا يوجد موظفون حتى الآن</h3>
+                  <p>يمكنك إضافة موظف جديد من لوحة المدير.</p>
+
+                  <button
+                    className="add-btn"
+                    onClick={() => setShowEmployeeForm(true)}
+                  >
+                    <UserPlus size={18} />
+                    إضافة أول موظف
+                  </button>
+                </div>
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={tableStyle}>
+                    <thead>
+                      <tr>
+                        <th>اسم الموظف</th>
+                        <th>الهاتف</th>
+                        <th>البريد الإلكتروني</th>
+                        <th>الدور</th>
+                        <th>الحالة</th>
+                      </tr>
+                    </thead>
+
+                    <tbody>
+                      {filteredEmployees.map(employee => (
+                        <tr key={employee.id}>
+                          <td>{employee.full_name}</td>
+                          <td>{employee.phone || '-'}</td>
+                          <td>{employee.email || '-'}</td>
+                          <td>موظف</td>
+                          <td>
+                            <span style={{
+                              color: employee.is_active
+                                ? '#71d69b'
+                                : '#ff6868'
+                            }}>
+                              {employee.is_active ? 'نشط' : 'غير نشط'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
             </div>
           )}
+
+          {/* Other sections */}
+          {active !== 'dashboard' &&
+            active !== 'clients' &&
+            active !== 'employees' && (
+              <div className="panel">
+                <div className="search">
+                  <Search size={18} />
+                  <input
+                    placeholder="ابحث هنا..."
+                    value={search}
+                    onChange={e => setSearch(e.target.value)}
+                  />
+                </div>
+
+                <h3>{sections.find(s => s.id === active)?.name}</h3>
+                <p>القسم جاهز لاستكمال ربط البيانات وقواعد العمل.</p>
+              </div>
+            )}
 
         </div>
       </main>
@@ -439,7 +694,6 @@ export default function App() {
       {/* Add Customer Modal */}
       {showCustomerForm && (
         <div style={modalOverlay}>
-
           <div style={modalCard} dir="rtl">
 
             <div style={modalHeader}>
@@ -512,7 +766,11 @@ export default function App() {
 
               <label style={fieldLabel}>ملاحظات</label>
               <textarea
-                style={{ ...formInput, minHeight: 85, resize: 'vertical' }}
+                style={{
+                  ...formInput,
+                  minHeight: 85,
+                  resize: 'vertical'
+                }}
                 placeholder="ملاحظات عن العميل..."
                 value={customerForm.notes}
                 onChange={e => setCustomerForm({
@@ -540,6 +798,130 @@ export default function App() {
                   style={saveButton}
                 >
                   {saving ? 'جاري الحفظ...' : 'حفظ العميل'}
+                </button>
+              </div>
+
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Employee Modal */}
+      {showEmployeeForm && isAdmin && (
+        <div style={modalOverlay}>
+          <div style={modalCard} dir="rtl">
+
+            <div style={modalHeader}>
+              <div>
+                <h2 style={{ color: '#d4af37', margin: 0 }}>
+                  إضافة موظف جديد
+                </h2>
+
+                <p style={{ color: '#aaa', marginTop: 8 }}>
+                  إنشاء حساب دخول للموظف
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowEmployeeForm(false)}
+                style={closeButton}
+              >
+                <X />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddEmployee}>
+
+              <label style={fieldLabel}>اسم الموظف *</label>
+              <input
+                style={formInput}
+                placeholder="الاسم بالكامل"
+                value={employeeForm.full_name}
+                onChange={e => setEmployeeForm({
+                  ...employeeForm,
+                  full_name: e.target.value
+                })}
+                required
+              />
+
+              <label style={fieldLabel}>البريد الإلكتروني *</label>
+              <input
+                style={formInput}
+                type="email"
+                placeholder="employee@email.com"
+                value={employeeForm.email}
+                onChange={e => setEmployeeForm({
+                  ...employeeForm,
+                  email: e.target.value
+                })}
+                required
+              />
+
+              <label style={fieldLabel}>رقم الهاتف</label>
+              <input
+                style={formInput}
+                type="tel"
+                placeholder="رقم الهاتف"
+                value={employeeForm.phone}
+                onChange={e => setEmployeeForm({
+                  ...employeeForm,
+                  phone: e.target.value
+                })}
+              />
+
+              <label style={fieldLabel}>كلمة مرور الموظف *</label>
+              <input
+                style={formInput}
+                type="password"
+                placeholder="8 أحرف على الأقل"
+                minLength={8}
+                value={employeeForm.password}
+                onChange={e => setEmployeeForm({
+                  ...employeeForm,
+                  password: e.target.value
+                })}
+                required
+              />
+
+              <div style={{
+                background: '#202018',
+                border: '1px solid #70551c',
+                borderRadius: 8,
+                padding: 12,
+                marginTop: 18,
+                color: '#ddd',
+                fontSize: 13,
+                lineHeight: 1.8
+              }}>
+                <ShieldCheck size={18} color="#d4af37" />
+                <p style={{ margin: 5 }}>
+                  سيتم إنشاء الموظف بصلاحية مشاهدة الأقسام فقط.
+                  الإضافة والتعديل والحذف غير مسموحة مبدئيًا.
+                </p>
+              </div>
+
+              {employeeError && (
+                <p style={errorStyle}>{employeeError}</p>
+              )}
+
+              <div style={modalActions}>
+                <button
+                  type="button"
+                  onClick={() => setShowEmployeeForm(false)}
+                  style={cancelButton}
+                >
+                  إلغاء
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={employeeSaving}
+                  style={saveButton}
+                >
+                  {employeeSaving
+                    ? 'جاري إنشاء الحساب...'
+                    : 'إنشاء الموظف'}
                 </button>
               </div>
 
